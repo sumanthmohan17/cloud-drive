@@ -1,87 +1,26 @@
-import { useState, useEffect, useCallback } from "react";
-
-const API = process.env.REACT_APP_API_URL || "http://localhost:5000";
+import { useState, useEffect } from "react";
 
 function App() {
-  const [token, setToken] = useState(() => localStorage.getItem("cd_token"));
-  const [userEmail, setUserEmail] = useState("");
-  const [mode, setMode] = useState("login"); // "login" | "register"
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [authError, setAuthError] = useState("");
-
   const [file, setFile] = useState(null);
   const [files, setFiles] = useState([]);
   const [usage, setUsage] = useState({ used: 0, limit: 1, percent: 0 });
+
 
   const neonColors = {
     glow: "shadow-[0_0_15px_#0ff,0_0_30px_#f0f,0_0_45px_#0ff]",
     card: "bg-black/40 backdrop-blur-lg border border-[#0ff]/20 shadow-[0_0_10px_#0ff]",
   };
 
-  const logout = useCallback(() => {
-    localStorage.removeItem("cd_token");
-    setToken(null);
-    setUserEmail("");
-    setFiles([]);
-    setUsage({ used: 0, limit: 1, percent: 0 });
-  }, []);
-
-  // fetch wrapper that attaches the JWT and logs out on 401
-  const authFetch = useCallback(
-    async (path, options = {}) => {
-      const res = await fetch(`${API}${path}`, {
-        ...options,
-        headers: { ...(options.headers || {}), Authorization: `Bearer ${token}` },
-      });
-      if (res.status === 401) {
-        logout();
-        throw new Error("Session expired. Please log in again.");
-      }
-      return res;
-    },
-    [token, logout]
-  );
-
-  // 🔐 Register / Login
-  const submitAuth = async (e) => {
-    e.preventDefault();
-    setAuthError("");
-    try {
-      const res = await fetch(`${API}/auth/${mode}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, password }),
-      });
-      const data = await res.json();
-      if (!res.ok) return setAuthError(data.error || "Something went wrong");
-      localStorage.setItem("cd_token", data.token);
-      setToken(data.token);
-      setUserEmail(data.user.email);
-      setPassword("");
-    } catch {
-      setAuthError("Could not reach the server");
-    }
-  };
-
   // 📌 Fetch storage usage
-  const fetchUsage = useCallback(async () => {
-    try {
-      const res = await authFetch("/usage");
-      if (!res.ok) return;
-      const data = await res.json();
-      setUsage({ used: data.used, limit: data.limit, percent: data.percent });
-    } catch {}
-  }, [authFetch]);
-
-  // 📌 Fetch Files
-  const fetchFiles = useCallback(async () => {
-    try {
-      const res = await authFetch("/files");
-      if (!res.ok) return;
-      setFiles(await res.json());
-    } catch {}
-  }, [authFetch]);
+  const fetchUsage = async () => {
+  const res = await fetch("http://localhost:5000/usage");
+  const data = await res.json();
+  setUsage({
+    used: data.used,
+    limit: data.limit,
+    percent: data.percent,
+  });
+};
 
   // 📌 Upload File
   const uploadFile = async () => {
@@ -90,102 +29,38 @@ function App() {
     const formData = new FormData();
     formData.append("file", file);
 
-    try {
-      const res = await authFetch("/upload", { method: "POST", body: formData });
-      if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
-        return alert(`Upload failed: ${data.error || res.status}`);
-      }
-      setFile(null);
-      fetchFiles();
-      fetchUsage();
-      alert("⚡ Upload Complete!");
-    } catch (err) {
-      alert(err.message);
-    }
+    await fetch("http://localhost:5000/upload", {
+      method: "POST",
+      body: formData,
+    });
+
+    fetchFiles();
+    fetchUsage();
+    setFile(null);
+    alert("⚡ Upload Complete!");
+  };
+
+  // 📌 Fetch Files
+  const fetchFiles = async () => {
+    const res = await fetch("http://localhost:5000/files");
+    const data = await res.json();
+    setFiles(data);
   };
 
   // 📌 Delete File
   const deleteFile = async (id) => {
-    try {
-      const res = await authFetch(`/files/${id}`, { method: "DELETE" });
-      if (!res.ok) return alert("Delete failed");
-      fetchFiles();
-      fetchUsage();
-      alert("🗑 Deleted!");
-    } catch (err) {
-      alert(err.message);
-    }
-  };
-
-  // On load / after login: confirm the token is still valid, then load data
-  useEffect(() => {
-    if (!token) return;
-    (async () => {
-      try {
-        const res = await authFetch("/auth/me");
-        if (res.ok) setUserEmail((await res.json()).email);
-      } catch {}
-    })();
+    await fetch(`http://localhost:5000/files/${id}`, { method: "DELETE" });
     fetchFiles();
     fetchUsage();
-  }, [token, authFetch, fetchFiles, fetchUsage]);
+    alert("🗑 Deleted!");
+  };
+  
+  useEffect(() => {
+  fetchFiles();
+  fetchUsage();  // 👈 ADD THIS
+}, []);
 
-  // ===================== LOGIN / REGISTER SCREEN =====================
-  if (!token) {
-    return (
-      <div className="min-h-screen bg-gradient-to-br from-black via-gray-900 to-black text-white flex items-center justify-center p-6 font-poppins">
-        <form
-          onSubmit={submitAuth}
-          className={`w-full max-w-sm p-8 rounded-2xl ${neonColors.card}`}
-        >
-          <h1 className="text-3xl font-extrabold text-[#00e5ff] drop-shadow-[0_0_10px_#00e5ff] text-center mb-6">
-            ☁ Cloud Drive
-          </h1>
 
-          <input
-            type="email"
-            required
-            placeholder="Email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full p-3 mb-3 bg-black/40 border border-[#0ff]/40 text-cyan-300 rounded-xl focus:border-[#f0f] outline-none"
-          />
-          <input
-            type="password"
-            required
-            minLength={8}
-            placeholder="Password (min 8 characters)"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full p-3 mb-3 bg-black/40 border border-[#0ff]/40 text-cyan-300 rounded-xl focus:border-[#f0f] outline-none"
-          />
-
-          {authError && <p className="text-[#ff1744] text-sm mb-3">{authError}</p>}
-
-          <button
-            type="submit"
-            className="px-6 py-3 w-full text-[#0ff] font-semibold rounded-xl bg-[#00141a]/60 border border-[#0ff] shadow-[0_0_10px_#0ff] hover:text-pink-400 active:scale-95 transition duration-300"
-          >
-            {mode === "login" ? "🔐 Log In" : "✨ Create Account"}
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setMode(mode === "login" ? "register" : "login");
-              setAuthError("");
-            }}
-            className="w-full mt-4 text-sm text-gray-400 hover:text-[#0ff]"
-          >
-            {mode === "login" ? "No account? Register" : "Have an account? Log in"}
-          </button>
-        </form>
-      </div>
-    );
-  }
-
-  // ===================== MAIN APP =====================
   return (
     <div className="min-h-screen bg-gradient-to-br from-black via-gray-900 to-black text-white p-10 font-poppins">
 
@@ -194,15 +69,7 @@ function App() {
         <h1 className="text-4xl font-extrabold text-[#00e5ff] drop-shadow-[0_0_10px_#00e5ff]">
           ☁ Cloud Drive
         </h1>
-        <div className="text-gray-400 font-semibold flex items-center gap-4">
-          <span>{userEmail}</span>
-          <button
-            onClick={logout}
-            className="px-4 py-1 text-sm text-[#0ff] border border-[#0ff]/40 rounded-lg hover:text-pink-400 hover:border-[#f0f] transition"
-          >
-            Log out
-          </button>
-        </div>
+        <div className="text-gray-400 font-semibold">Secure File Storage 🔐</div>
       </div>
 
       {/* 📊 Storage Progress Bar */}
@@ -215,7 +82,7 @@ function App() {
         <div className="w-full bg-black/40 border border-[#0ff]/30 rounded-xl overflow-hidden shadow-[0_0_15px_#00e5ff80]">
           <div
             className="h-3 bg-gradient-to-r from-[#00e5ff] to-[#f0f] shadow-[0_0_15px_#00e5ff,inset_0_0_10px_#f0f] transition-all duration-700"
-            style={{ width: `${Math.min(100, usage.percent)}%` }}
+            style={{ width: `${usage.percent}%` }}
           ></div>
         </div>
       </div>
@@ -240,6 +107,7 @@ function App() {
           ⚡ Upload File
         </button>
       </div>
+     
 
       {/* File List Title */}
       <h2 className="text-3xl mt-12 text-center font-bold text-[#0ff] tracking-wider drop-shadow-[0_0_10px_#0ff]">
@@ -285,3 +153,8 @@ function App() {
 }
 
 export default App;
+
+
+
+
+
