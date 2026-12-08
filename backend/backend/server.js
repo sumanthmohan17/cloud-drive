@@ -90,12 +90,15 @@ app.get("/files", requireAuth, async (req, res) => {
   }
 });
 
-// ===================== GET SINGLE FILE =====================
-app.get("/file/:id", requireAuth, async (req, res) => {
+// ===================== GET SINGLE FILE (public share link) =====================
+// Intentionally public: it powers the /share/:id pages, which anyone with the
+// link can open. The owner field is not exposed.
+app.get("/file/:id", async (req, res) => {
   try {
-    const file = await File.findOne({ _id: req.params.id, owner: req.userId }).lean();
-    if (!file) return res.status(404).json({ error: "Not found" });
-    await File.updateOne({ _id: file._id }, { $inc: { views: 1 } });
+    const found = await File.findById(req.params.id).lean();
+    if (!found) return res.status(404).json({ error: "Not found" });
+    await File.updateOne({ _id: found._id }, { $inc: { views: 1 } });
+    const { owner, ...file } = found;
     res.json({ ...file, views: (file.views || 0) + 1 });
   } catch (err) {
     res.status(500).json({ error: err.message });
