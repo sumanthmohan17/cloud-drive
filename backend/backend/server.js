@@ -6,8 +6,15 @@ import multer from "multer";
 
 import File from "./models/File.js";
 import { supabase } from "./supabase.js";
+import authRoutes from "./routes/auth.js";
+import { requireAuth } from "./middleware/auth.js";
 
 dotenv.config();
+
+if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
+  console.error("❌ JWT_SECRET is missing or shorter than 32 characters");
+  process.exit(1);
+}
 
 const app = express();
 
@@ -37,8 +44,11 @@ function generateCode() {
 // ===================== ROOT =====================
 app.get("/", (req, res) => res.send("🚀 Backend Running..."));
 
+// ===================== AUTH (register / login / me) =====================
+app.use("/auth", authRoutes);
+
 // ===================== UPLOAD =====================
-app.post("/upload", upload.single("file"), async (req, res) => {
+app.post("/upload", requireAuth, upload.single("file"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: "No file uploaded" });
 
@@ -56,6 +66,7 @@ app.post("/upload", upload.single("file"), async (req, res) => {
       .getPublicUrl(fileName);
 
     const saved = await File.create({
+      owner: req.userId,
       name: file.originalname,
       path: fileName,
       url: data.publicUrl,
@@ -69,31 +80,34 @@ app.post("/upload", upload.single("file"), async (req, res) => {
   }
 });
 
-// ===================== GET FILES =====================
-app.get("/files", async (req, res) => {
+// ===================== GET FILES (own files only) =====================
+app.get("/files", requireAuth, async (req, res) => {
   try {
-    const files = await File.find().lean();
+    const files = await File.find({ owner: req.userId }).lean();
     res.json(files);
   } catch {
     res.json([]);
   }
 });
 
-// ===================== GET SINGLE FILE =====================
+// ===================== GET SINGLE FILE (public share link) =====================
+// Intentionally public: it powers the /share/:id pages, which anyone with the
+// link can open. The owner field is not exposed.
 app.get("/file/:id", async (req, res) => {
   try {
-    const file = await File.findById(req.params.id).lean();
-    if (!file) return res.status(404).json({ error: "Not found" });
-    await File.updateOne({ _id: file._id }, { $inc: { views: 1 } });
+    const found = await File.findById(req.params.id).lean();
+    if (!found) return res.status(404).json({ error: "Not found" });
+    await File.updateOne({ _id: found._id }, { $inc: { views: 1 } });
+    const { owner, ...file } = found;
     res.json({ ...file, views: (file.views || 0) + 1 });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// ===================== USAGE =====================
-app.get("/usage", async (req, res) => {
-  const files = await File.find();
+// ===================== USAGE (per user) =====================
+app.get("/usage", requireAuth, async (req, res) => {
+  const files = await File.find({ owner: req.userId });
   const used = files.reduce((a, f) => a + (f.size || 0), 0);
   res.json({
     used,
@@ -102,10 +116,10 @@ app.get("/usage", async (req, res) => {
   });
 });
 
-// ===================== DELETE =====================
-app.delete("/files/:id", async (req, res) => {
+// ===================== DELETE (own files only) =====================
+app.delete("/files/:id", requireAuth, async (req, res) => {
   try {
-    const file = await File.findById(req.params.id);
+    const file = await File.findOne({ _id: req.params.id, owner: req.userId });
     if (!file) return res.status(404).json({ error: "Not found" });
     await supabase.storage.from(process.env.SUPABASE_BUCKET).remove([file.path]);
     await File.deleteOne({ _id: file._id });
@@ -116,8 +130,8 @@ app.delete("/files/:id", async (req, res) => {
 });
 
 // ===================== FILE TRANSFER - GENERATE CODE =====================
-// Upload a file and get a 6-digit code (valid 24 hours)
-app.post("/transfer/send", upload.single("file"), async (req, res) => {
+// Logged-in users upload a file and get a 6-digit code (valid 15 minutes)
+app.post("/transfer/send", requireAuth, upload.single("file"), async (req, res) => {
   try {
     if (!req.file) return res.status(400).json({ error: "No file uploaded" });
 
@@ -149,7 +163,7 @@ app.post("/transfer/send", upload.single("file"), async (req, res) => {
       expiresAt,
     });
 
-    // Auto-cleanup after 24h
+    // Auto-cleanup after 15 minutes
     setTimeout(() => {
       const entry = transferCodes.get(code);
       if (entry) {
@@ -165,6 +179,7 @@ app.post("/transfer/send", upload.single("file"), async (req, res) => {
 });
 
 // ===================== FILE TRANSFER - RECEIVE BY CODE =====================
+// Intentionally public: the receiver doesn't need an account, only the code.
 app.get("/transfer/receive/:code", (req, res) => {
   const entry = transferCodes.get(req.params.code);
 
@@ -173,10 +188,6 @@ app.get("/transfer/receive/:code", (req, res) => {
     transferCodes.delete(req.params.code);
     return res.status(410).json({ error: "Code has expired" });
   }
-
-  const remaining = entry.expiresAt - Date.now();
-  const hours = Math.floor(remaining / 3600000);
-  const mins = Math.floor((remaining % 3600000) / 60000);
 
   res.json({
     name: entry.name,
