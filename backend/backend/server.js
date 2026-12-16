@@ -3,6 +3,8 @@ import mongoose from "mongoose";
 import dotenv from "dotenv";
 import cors from "cors";
 import multer from "multer";
+import crypto from "node:crypto";
+import rateLimit from "express-rate-limit";
 
 import File from "./models/File.js";
 import { supabase } from "./supabase.js";
@@ -18,9 +20,52 @@ if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
 
 const app = express();
 
+// Render sits behind a proxy; trust one hop so rate limits see the real client IP
+app.set("trust proxy", 1);
+
 // ===================== MIDDLEWARE =====================
-app.use(cors({ origin: "*", credentials: true }));
+// CORS: set ALLOWED_ORIGINS to a comma-separated list, e.g.
+//   https://your-app.vercel.app,http://localhost:3000
+// If it is not set, every origin is allowed (the old behaviour) and a warning is logged.
+const allowedOrigins = (process.env.ALLOWED_ORIGINS || "")
+  .split(",")
+  .map((o) => o.trim().replace(/\/+$/, ""))
+  .filter(Boolean);
+
+if (allowedOrigins.length === 0) {
+  console.warn("⚠️  ALLOWED_ORIGINS is not set - allowing requests from any origin");
+}
+
+app.use(
+  cors({
+    origin: (origin, cb) => {
+      // No Origin header means curl or server-to-server; browsers always send one
+      if (!origin || allowedOrigins.length === 0 || allowedOrigins.includes(origin)) {
+        return cb(null, true);
+      }
+      cb(null, false);
+    },
+  })
+);
 app.use(express.json());
+
+// ===================== RATE LIMITS =====================
+const limiter = (windowMs, limit, message, extra = {}) =>
+  rateLimit({
+    windowMs,
+    limit,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    message: { error: message },
+    ...extra,
+  });
+
+// Only failed logins count, so normal use never hits the limit
+const loginLimiter = limiter(15 * 60 * 1000, 10, "Too many failed login attempts. Try again in 15 minutes.", {
+  skipSuccessfulRequests: true,
+});
+const registerLimiter = limiter(60 * 60 * 1000, 10, "Too many sign-ups from this network. Try again later.");
+const receiveLimiter = limiter(15 * 60 * 1000, 30, "Too many attempts. Try again in a few minutes.");
 
 // ===================== MULTER =====================
 const upload = multer({
@@ -38,13 +83,16 @@ mongoose.connect(process.env.MONGO_URI)
 const transferCodes = new Map();
 
 function generateCode() {
-  return Math.floor(100000 + Math.random() * 900000).toString();
+  // crypto.randomInt is cryptographically secure (Math.random is not)
+  return crypto.randomInt(100000, 1000000).toString();
 }
 
 // ===================== ROOT =====================
 app.get("/", (req, res) => res.send("🚀 Backend Running..."));
 
 // ===================== AUTH (register / login / me) =====================
+app.use("/auth/login", loginLimiter);
+app.use("/auth/register", registerLimiter);
 app.use("/auth", authRoutes);
 
 // ===================== UPLOAD =====================
@@ -180,13 +228,13 @@ app.post("/transfer/send", requireAuth, upload.single("file"), async (req, res) 
 
 // ===================== FILE TRANSFER - RECEIVE BY CODE =====================
 // Intentionally public: the receiver doesn't need an account, only the code.
-app.get("/transfer/receive/:code", (req, res) => {
+app.get("/transfer/receive/:code", receiveLimiter, (req, res) => {
   const entry = transferCodes.get(req.params.code);
 
-  if (!entry) return res.status(404).json({ error: "Code not found or expired" });
-  if (Date.now() > entry.expiresAt) {
-    transferCodes.delete(req.params.code);
-    return res.status(410).json({ error: "Code has expired" });
+  // Same answer for "never existed" and "expired" so codes can't be probed
+  if (!entry || Date.now() > entry.expiresAt) {
+    if (entry) transferCodes.delete(req.params.code);
+    return res.status(404).json({ error: "Code not found or expired" });
   }
 
   res.json({
